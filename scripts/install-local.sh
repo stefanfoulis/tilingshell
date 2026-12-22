@@ -29,10 +29,6 @@ rm -rf "$INSTALL_DIR"
 mkdir -p "$INSTALL_DIR"
 cp -a dist/. "$INSTALL_DIR/"
 
-# `npm run build` already compiles resources/schemas into dist/schemas, but
-# recompile in place in case the installed copy is ever edited by hand.
-glib-compile-schemas "$INSTALL_DIR/schemas" --targetdir="$INSTALL_DIR/schemas"
-
 sed -i "s/\"version\": [0-9]\+/\"version\": $LOCAL_VERSION/" "$INSTALL_DIR/metadata.json"
 
 echo "Installed $UUID version $LOCAL_VERSION to $INSTALL_DIR"
