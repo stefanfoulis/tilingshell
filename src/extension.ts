@@ -551,59 +551,14 @@ export default class TilingShellExtension extends Extension {
             return;
         }
 
-        let displayDirection = Meta.DisplayDirection.DOWN;
-        switch (direction) {
-            case KeyBindingsDirection.LEFT:
-                displayDirection = Meta.DisplayDirection.LEFT;
-                break;
-            case KeyBindingsDirection.RIGHT:
-                displayDirection = Meta.DisplayDirection.RIGHT;
-                break;
-            case KeyBindingsDirection.UP:
-                displayDirection = Meta.DisplayDirection.UP;
-                break;
-        }
-        const neighborMonitorIndex = display.get_monitor_neighbor_index(
-            focus_window.get_monitor(),
-            displayDirection,
-        );
-
-        const success = monitorTilingManager.onKeyboardMoveWindow(
+        // Always clamp to the current monitor: moving a window to another
+        // monitor is GNOME's own Super+Shift+arrow "move-to-monitor" binding.
+        monitorTilingManager.onKeyboardMoveWindow(
             focus_window,
             direction,
             false,
             spanFlag,
-            neighborMonitorIndex === -1, // clamp if there is NOT a monitor in this direction
-        );
-
-        if (
-            success ||
-            direction === KeyBindingsDirection.NODIRECTION ||
-            neighborMonitorIndex === -1
-        )
-            return;
-
-        // if the window is maximized, direction is UP and there is a monitor above, minimize the window
-        if (
-            (focus_window.maximizedHorizontally ||
-                focus_window.maximizedVertically) &&
-            direction === KeyBindingsDirection.UP
-        ) {
-            Main.wm.skipNextEffect(focus_window.get_compositor_private());
-            unmaximizeWindow(focus_window);
-            (focus_window as ExtendedWindow).assignedTile = undefined;
-        }
-
-        const neighborTilingManager =
-            this._tilingManagers[neighborMonitorIndex];
-        if (!neighborTilingManager) return;
-
-        neighborTilingManager.onKeyboardMoveWindow(
-            focus_window,
-            direction,
             true,
-            spanFlag,
-            false,
         );
     }
 
