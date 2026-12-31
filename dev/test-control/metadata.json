@@ -1,0 +1,7 @@
+{
+  "uuid": "test-control@tilingshell.dev",
+  "name": "Test control",
+  "description": "Opens the nested test shell to dev/nested.py. Never install it in a real session.",
+  "shell-version": ["51"],
+  "url": "https://github.com/stefanfoulis/tilingshell"
+}
