@@ -3,6 +3,7 @@
 #
 #   dev/run-nested.sh            headless: no window, controlled with dev/nested.py
 #   dev/run-nested.sh --devkit   one window per virtual screen, on the current desktop
+#                                (move windows with Ctrl+Alt+I/J/K/L)
 #
 # The sandbox keeps the real session out of reach: the filesystem is read-only,
 # /home and /run are empty (no real dconf, session bus or system bus), and there

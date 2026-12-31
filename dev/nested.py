@@ -3,8 +3,9 @@
 
 nested.py [--devkit] eval '<js>'          run JavaScript in the shell, print the JSON result
 nested.py [--devkit] shot out.png         screenshot of all screens
-nested.py [--devkit] desk [CONNECTOR...]  arrange the screens like the real desk,
+nested.py desk [CONNECTOR...]             arrange the screens like the real desk,
                                           with the named connectors switched off
+nested.py --devkit keep-desk              keep them arranged while windows are resized
 nested.py [--devkit] screens              list the screens
 
 It only ever connects to the nested shell's own bus, never to the session bus.
@@ -14,6 +15,7 @@ import json
 import os
 import shutil
 import sys
+import time
 
 import gi
 
@@ -61,8 +63,7 @@ def screens():
 
 def arrange(off):
     serial, monitors, _ = screens()
-    scale = 2 if mode == "--devkit" else 1
-    slots = [((w // scale, h // scale), (x // scale, y // scale)) for (w, h), (x, y) in DESK]
+    slots = list(DESK)
     primary = slots[1][1]
     if len(monitors) != len(slots):
         sys.exit(f"{len(monitors)} of {len(slots)} screens connected")
@@ -82,6 +83,48 @@ def arrange(off):
     call(DISPLAY, "ApplyMonitorsConfig", GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial, 1, config, {})))
 
 
+def keep_arranged():
+    """Keeps the devkit's screens arranged like the desk.
+
+    Resizing a devkit window resizes its screen, and Mutter then lines all the
+    screens up in a row. The columns are therefore placed by the current sizes.
+    """
+    places = {}
+    while True:
+        time.sleep(1)
+        try:
+            serial, monitors, logical = screens()
+            modes = {m[0][0]: next(x for x in m[1] if x[6].get("is-current")) for m in monitors}
+            sizes = {name: mode[1:3] for name, mode in modes.items()}
+            if not places:
+                # The sizes tell which screen is which only before any resize.
+                names = sorted(sizes)
+                wanted = [(w // 2, h // 2) for (w, h), _ in DESK]
+                if sorted(sizes.values()) != sorted(wanted):
+                    continue
+                for size in wanted:
+                    name = next(n for n in names if sizes[n] == size)
+                    names.remove(name)
+                    places[len(places)] = name
+            top_left, top, bottom, right, bottom_left = (places[i] for i in range(len(DESK)))
+            left_width = max(sizes[top_left][0], sizes[bottom_left][0])
+            positions = {
+                top_left: (left_width - sizes[top_left][0], 0),
+                bottom_left: (left_width - sizes[bottom_left][0], sizes[top_left][1]),
+                top: (left_width, 0),
+                bottom: (left_width, sizes[top][1]),
+                right: (left_width + max(sizes[top][0], sizes[bottom][0]), 0),
+            }
+            if {specs[0][0]: (x, y) for x, y, _, _, _, specs, _ in logical} == positions:
+                continue
+            config = [(x, y, 1.0, 0, name == top, [(name, modes[name][0], {})]) for name, (x, y) in positions.items()]
+            call(DISPLAY, "ApplyMonitorsConfig", GLib.Variant("(uua(iiduba(ssa{sv}))a{sv})", (serial, 1, config, {})))
+            print("arranged", positions, flush=True)
+        except (GLib.Error, StopIteration, KeyError) as error:
+            # The screens are still appearing, or changed in the meantime.
+            print("retry:", repr(error), flush=True)
+
+
 command, *rest = args
 if command == "eval":
     ok, result = call(SHELL, "Eval", GLib.Variant("(s)", (rest[0],)))
@@ -93,6 +136,8 @@ elif command == "shot":
     sys.exit(not ok)
 elif command == "desk":
     arrange(rest)
+elif command == "keep-desk":
+    keep_arranged()
 elif command == "screens":
     _, monitors, logical = screens()
     for x, y, scale, transform, primary, specs, _ in logical:

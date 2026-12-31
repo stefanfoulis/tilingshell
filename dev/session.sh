@@ -22,9 +22,21 @@ if [ "$SHELL_MODE" = --devkit ]; then
     for screen in $SCREENS; do devkit_args+=" --add-monitor --monitor-size $screen"; done
     # The devkit always opens a first screen by itself.
     shell_args+=(--devkit-args "${devkit_args# --add-monitor }")
-    # The screens appear one by one, first with a provisional size: retry until
-    # all of them are there and can be arranged.
-    (for _ in {1..30}; do sleep 1; python3 /tmp/dev/nested.py --devkit desk && break; done) >/tmp/state/desk.log 2>&1 &
+    python3 /tmp/dev/nested.py --devkit keep-desk >/tmp/state/desk.log 2>&1 &
+    # Two windows to move around, opened once the screens are arranged.
+    (until grep -q ^arranged /tmp/state/desk.log; do sleep 0.5; done
+     python3 /tmp/dev/nested.py --devkit eval 'Main.overview.hide(); 1'
+     export WAYLAND_DISPLAY=nested-0
+     gnome-text-editor --new-window & kitty) >/tmp/state/apps.log 2>&1 &
+    # The desktop around the devkit catches its own shortcuts first, so windows
+    # also move with Ctrl+Alt+I/J/K/L in here.
+    for key in up:i left:j down:k right:l; do
+        dconf write "/org/gnome/shell/extensions/tilingshell/move-window-${key%:*}" \
+            "['<Super><Shift>${key#*:}', '<Control><Alt>${key#*:}']"
+    done
+    # A screen whose devkit window is hidden is not redrawn, and an animation on
+    # it never ends: newly opened windows would stay invisible.
+    dconf write /org/gnome/desktop/interface/enable-animations false
 else
     for screen in $SCREENS; do shell_args+=(--virtual-monitor "$screen"); done
 fi
