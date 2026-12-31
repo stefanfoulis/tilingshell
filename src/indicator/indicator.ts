@@ -92,7 +92,6 @@ export default class Indicator extends PanelMenu.Button {
             layoutToSelectId,
             monitorIndex,
         );
-        this.menu.toggle();
     }
 
     public newLayoutOnClick(showLegendOnly: boolean) {

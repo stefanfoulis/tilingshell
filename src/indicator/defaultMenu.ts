@@ -28,8 +28,10 @@ export default class DefaultMenu implements CurrentMenu {
     private readonly _menu: PopupMenu.PopupMenu;
 
     private _container: St.BoxLayout;
+    private _mapBox: St.BoxLayout | null;
     private _screenMap: ScreenMap | null;
     private _layoutsBox: St.BoxLayout | null;
+    private _activeLayoutButton: LayoutButton | null;
     private _highlight: ScreenHighlight;
     private _selectedScreenKey: string | undefined;
     private _enableScalingFactor: boolean;
@@ -43,8 +45,10 @@ export default class DefaultMenu implements CurrentMenu {
         this._openPrefsFn = openPrefsFn;
         this._enableScalingFactor = enableScalingFactor;
         this._children = [];
+        this._mapBox = null;
         this._screenMap = null;
         this._layoutsBox = null;
+        this._activeLayoutButton = null;
         const layoutsPopupMenu = new PopupMenu.PopupBaseMenuItem({
             style_class: 'indicator-menu-item',
             // a click next to a button must not close the menu
@@ -97,8 +101,15 @@ export default class DefaultMenu implements CurrentMenu {
     }
 
     private _draw() {
+        // picking a layout redraws the open menu: it must neither resize under
+        // the pointer nor lose the keyboard focus
+        const openWidth = this._menu.isOpen ? this._mapBox?.width : undefined;
+        const focus = global.stage.get_key_focus();
+        const hadFocus = focus !== null && this._container.contains(focus);
+
         this._container.destroy_all_children();
         this._highlight.hide();
+        this._mapBox = null;
         this._screenMap = null;
 
         const screens = GlobalState.get().screens;
@@ -112,7 +123,9 @@ export default class DefaultMenu implements CurrentMenu {
 
         if (screens.length > 1) {
             const mapBox = new St.BoxLayout();
+            if (openWidth) mapBox.set_width(openWidth);
             this._container.add_child(mapBox);
+            this._mapBox = mapBox;
             this._screenMap = new ScreenMap({
                 parent: mapBox,
                 screens,
@@ -143,6 +156,7 @@ export default class DefaultMenu implements CurrentMenu {
             screens.find((s) => s.key === this._selectedScreenKey) ??
                 menuScreen,
         );
+        if (hadFocus) this._activeLayoutButton?.grab_key_focus();
     }
 
     private get _gapSize(): number {
@@ -151,6 +165,7 @@ export default class DefaultMenu implements CurrentMenu {
 
     private _selectScreen(screen: Screen | undefined) {
         this._layoutsBox?.destroy_all_children();
+        this._activeLayoutButton = null;
         // there are no screens at all while they are asleep
         if (!screen) return;
 
@@ -183,6 +198,7 @@ export default class DefaultMenu implements CurrentMenu {
             );
             btn.set_can_focus(true);
             btn.set_checked(lay === active);
+            if (lay === active) this._activeLayoutButton = btn;
             btn.connect(
                 'clicked',
                 () =>
@@ -232,6 +248,7 @@ export default class DefaultMenu implements CurrentMenu {
 
         const buttonsPopupMenu = new PopupMenu.PopupBaseMenuItem({
             style_class: 'indicator-menu-item',
+            activate: false,
             can_focus: false,
         });
         buttonsPopupMenu.add_child(buttonsBoxLayout);
