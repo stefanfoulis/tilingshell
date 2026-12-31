@@ -22,8 +22,9 @@ if [ "$SHELL_MODE" = --devkit ]; then
     for screen in $SCREENS; do devkit_args+=" --add-monitor --monitor-size $screen"; done
     # The devkit always opens a first screen by itself.
     shell_args+=(--devkit-args "${devkit_args# --add-monitor }")
-    # The screens appear one by one; arrange them once all are there.
-    (sleep 5; python3 /tmp/dev/nested.py --devkit desk) >/tmp/state/desk.log 2>&1 &
+    # The screens appear one by one, first with a provisional size: retry until
+    # all of them are there and can be arranged.
+    (for _ in {1..30}; do sleep 1; python3 /tmp/dev/nested.py --devkit desk && break; done) >/tmp/state/desk.log 2>&1 &
 else
     for screen in $SCREENS; do shell_args+=(--virtual-monitor "$screen"); done
 fi
