@@ -19,3 +19,28 @@
     background-color: #{'alpha(@accent_color, 0.4)'}; //rgba(31, 170, 229, .4);
     border: 2px solid #{'@accent_color'};
 }
+
+.layout-preview .tile {
+    border-radius: 3px;
+    background-color: #{'alpha(currentColor, 0.25)'};
+}
+
+.screen-map button {
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+    border: 2px solid transparent;
+    border-radius: 6px;
+}
+
+.screen-map button:checked {
+    border-color: #{'@accent_color'};
+}
+
+.screen-map .number {
+    font-weight: bold;
+    color: white;
+    background-color: rgba(0, 0, 0, 0.5);
+    border-radius: 99px;
+    padding: 1px 7px;
+}
