@@ -212,8 +212,9 @@ class SnapAssistContent extends St.BoxLayout {
         if (!this._showing)
             this.get_parent()?.set_child_above_sibling(this, null);
 
-        this.set_x(this._container.width / 2 - this.width / 2);
+        // while it is hidden, its width doesn't follow changes of the layouts
         this.show();
+        this.set_x(this._container.width / 2 - this.width / 2);
 
         this._showing = true;
         this.ease({
