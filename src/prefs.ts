@@ -22,6 +22,7 @@
 import { Gtk, Adw, Gio, GLib, Gdk, GObject } from './gi/prefs';
 import Settings from './settings/settings';
 import { EdgeTilingMode, ActivationKey } from './settings/settings';
+import { forgetDeletedLayouts } from './settings/screenLayouts';
 import { logger } from './utils/logger';
 import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 import Layout from './components/layout/Layout';
@@ -334,15 +335,6 @@ export default class TilingShellExtensionPreferences extends ExtensionPreference
         );
         behaviourGroup.add(raiseTogetherCurrentMonitorRow);
 
-        const syncLayoutRow = this._buildSwitchRow(
-            Settings.KEY_SYNC_LAYOUT_ACROSS_WORKSPACES,
-            _('Sync layout across workspaces'),
-            _(
-                'When a layout is selected, apply it to all workspaces instead of just the active one',
-            ),
-        );
-        behaviourGroup.add(syncLayoutRow);
-
         // Screen Edges section
         const activeScreenEdgesGroup = new Adw.PreferencesGroup({
             title: _('Screen Edges'),
@@ -593,12 +585,7 @@ export default class TilingShellExtensionPreferences extends ExtensionPreference
             _('Bring back the default layouts'),
             () => {
                 Settings.reset_layouts_json();
-                const layouts = Settings.get_layouts_json();
-                const newSelectedLayouts = Settings.get_selected_layouts().map(
-                    (monitors_selected) =>
-                        monitors_selected.map(() => layouts[0].id),
-                );
-                Settings.save_selected_layouts(newSelectedLayouts);
+                forgetDeletedLayouts(Settings.get_layouts_json());
             },
             'destructive-action',
         );

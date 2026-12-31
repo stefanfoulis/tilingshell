@@ -45,7 +45,6 @@ export default class EdgeTilingManager extends GObject.Object {
     private _edgeTilingOffset: number;
     private _currentLayout: Layout | null;
     private _monitorIndex: number = 0;
-    private _workspaceIndex: number = 0;
     private _debug: (...args: unknown[]) => void;
 
     // activation zones
@@ -110,15 +109,9 @@ export default class EdgeTilingManager extends GObject.Object {
         this._monitorIndex = index;
     }
 
-    public set workspaceIndex(index: number) {
-        this._workspaceIndex = index;
-        this._updateCurrentLayout();
-    }
-
-    private _updateCurrentLayout() {
+    public updateCurrentLayout() {
         this._currentLayout = GlobalState.get().getSelectedLayoutOfMonitor(
             this._monitorIndex,
-            this._workspaceIndex,
         );
     }
 

@@ -16,6 +16,19 @@ const LAYOUT_HEIGHT: number = 72;
 const LAYOUT_WIDTH: number = 128; // 16:9 ratio. -> (16*layoutHeight) / 9 and then rounded to int
 const GAPS = 3;
 
+function getCurrentMonitorIndex(): number {
+    const focusWindow = global.display.focus_window;
+    if (focusWindow) return focusWindow.get_monitor();
+
+    return Main.layoutManager.primaryIndex;
+}
+
+function getCurrentLayouts(): Layout[] {
+    return GlobalState.get().getAllowedLayoutsOfMonitor(
+        getCurrentMonitorIndex(),
+    );
+}
+
 class LayoutSwitcherList extends SwitcherPopup.SwitcherList {
     static { registerGObjectClass(this) }
 
@@ -95,13 +108,13 @@ export class LayoutSwitcherPopup extends SwitcherPopup.SwitcherPopup {
 
     constructor(action: number, backwardAction: number, enableScaling: boolean) {
         // @ts-expect-error "Parent can take a list"
-        super(GlobalState.get().layouts);
+        super(getCurrentLayouts());
 
         this._action = action;
         this._backwardAction = backwardAction;
         // handle scale factor of the monitor
         const monitorScalingFactor = enableScaling
-            ? getMonitorScalingFactor(this._getCurrentMonitorIndex())
+            ? getMonitorScalingFactor(getCurrentMonitorIndex())
             : undefined;
         this._switcherList = new LayoutSwitcherList(
             this._items,
@@ -112,10 +125,9 @@ export class LayoutSwitcherPopup extends SwitcherPopup.SwitcherPopup {
 
     _initialSelection(backward: boolean, _binding: number) {
         const selectedLay = GlobalState.get().getSelectedLayoutOfMonitor(
-            this._getCurrentMonitorIndex(),
-            global.workspaceManager.get_active_workspace_index(),
+            getCurrentMonitorIndex(),
         );
-        this._selectedIndex = GlobalState.get().layouts.findIndex(
+        this._selectedIndex = this._items.findIndex(
             (lay) => lay.id === selectedLay.id,
         );
         // backward is the one passed to show function
@@ -143,14 +155,7 @@ export class LayoutSwitcherPopup extends SwitcherPopup.SwitcherPopup {
 
         GlobalState.get().setSelectedLayoutOfMonitor(
             this._items[this._selectedIndex].id,
-            this._getCurrentMonitorIndex(),
+            getCurrentMonitorIndex(),
         );
-    }
-
-    private _getCurrentMonitorIndex(): number {
-        const focusWindow = global.display.focus_window;
-        if (focusWindow) return focusWindow.get_monitor();
-
-        return Main.layoutManager.primaryIndex;
     }
 }

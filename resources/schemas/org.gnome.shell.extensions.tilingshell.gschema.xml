@@ -65,7 +65,17 @@
         <key name="selected-layouts" type="aas">
             <default>[]</default>
             <summary>Selected layouts</summary>
-            <description>Each monitor's active layout used by the monitor tiling manager.</description>
+            <description>Active layouts by workspace and monitor index. Only read, to fill screen-layouts for the first time.</description>
+        </key>
+        <key name="screen-layouts" type="a{ss}">
+            <default>{}</default>
+            <summary>Screen layouts</summary>
+            <description>The id of the active layout of each screen, on all workspaces.</description>
+        </key>
+        <key name="screen-allowed-layouts" type="a{sas}">
+            <default>{}</default>
+            <summary>Allowed layouts by screen</summary>
+            <description>The ids of the layouts offered on each screen. All layouts are offered on the screens that are not listed.</description>
         </key>
         <key name="restore-window-original-size" type="b">
             <default>true</default>
@@ -211,12 +221,6 @@
             <default>'default'</default>
             <summary>Edge tiling behavior</summary>
             <description>Controls how windows snap to screen edges:\n'default' (corners snap to quarters, edges to halves),\n'adaptive' (snap to layout tiles by column),\n'granular' (snap to exact tile under cursor).</description>
-        </key>
-
-        <key name="sync-layout-across-workspaces" type="b">
-            <default>false</default>
-            <summary>Sync layout across workspaces</summary>
-            <description>When a layout is selected, apply it to all workspaces instead of just the active one.</description>
         </key>
 
         <!-- keybindings -->
