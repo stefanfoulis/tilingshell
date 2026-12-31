@@ -64,10 +64,14 @@ def arrange(off):
     scale = 2 if mode == "--devkit" else 1
     slots = [((w // scale, h // scale), (x // scale, y // scale)) for (w, h), (x, y) in DESK]
     primary = slots[1][1]
+    if len(monitors) != len(slots):
+        sys.exit(f"{len(monitors)} of {len(slots)} screens connected")
     config = []
     for spec, modes, _ in sorted(monitors, key=lambda m: m[0][0]):
         mode_id, width, height = next(m[:3] for m in modes if m[6].get("is-current") or m[6].get("is-preferred"))
-        slot = next(s for s in slots if s[0] == (width, height))
+        slot = next((s for s in slots if s[0] == (width, height)), None)
+        if slot is None:
+            sys.exit(f"{spec[0]} has an unexpected size: {width}x{height}")
         slots.remove(slot)
         if spec[0] in off:
             continue
