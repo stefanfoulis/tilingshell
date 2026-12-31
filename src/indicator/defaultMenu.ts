@@ -1,167 +1,56 @@
-import { GObject, St, Clutter, Gio } from '../gi/ext';
+import { St, Clutter } from '../gi/ext';
 import SignalHandling from '../utils/signalHandling';
 import Indicator from './indicator';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {
     enableScalingFactorSupport,
-    getMonitors,
     getMonitorScalingFactor,
-    getScalingFactorOf,
 } from '../utils/ui';
 import Settings from '../settings/settings';
 import GlobalState from '../utils/globalState';
 import CurrentMenu from './currentMenu';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import LayoutButton from './layoutButton';
-import { logger } from '../utils/logger';
-import { registerGObjectClass } from '../utils/gjs';
-import { Monitor } from 'resource:///org/gnome/shell/ui/layout.js';
-import Layout from '../components/layout/Layout';
+import ScreenMap from './screenMap';
+import ScreenHighlight from './screenHighlight';
 import { _ } from '../translations';
 import { widgetOrientation } from '../utils/gnomesupport';
 import { createButton, createIconButton } from './utils';
+import { Screen } from '../utils/screenMap';
 
-const debug = logger('DefaultMenu');
-
-class LayoutsRow extends St.BoxLayout {
-    static { registerGObjectClass(this, {
-        GTypeName: 'LayoutsRow',
-        Signals: {
-            'selected-layout': {
-                param_types: [GObject.TYPE_STRING],
-            },
-        },
-    })};
-
-    private _layoutsBox: St.BoxLayout;
-    private _layoutsButtons: LayoutButton[];
-    private _label: St.Label;
-    private _monitor: Monitor;
-
-    constructor(
-        parent: Clutter.Actor,
-        layouts: Layout[],
-        selectedId: string,
-        showMonitorName: boolean,
-        monitor: Monitor,
-    ) {
-        super({
-            xAlign: Clutter.ActorAlign.CENTER,
-            yAlign: Clutter.ActorAlign.CENTER,
-            xExpand: true,
-            yExpand: true,
-            style: 'spacing: 8px',
-            ...widgetOrientation(true),
-        });
-        this._layoutsBox = new St.BoxLayout({
-            xAlign: Clutter.ActorAlign.CENTER,
-            yAlign: Clutter.ActorAlign.CENTER,
-            xExpand: true,
-            yExpand: true,
-            styleClass: 'layouts-box-layout',
-        });
-        this._monitor = monitor;
-        this._label = new St.Label({
-            text: `${_('Monitor')} ${this._monitor.index + 1}`,
-            styleClass: 'monitor-layouts-title',
-        });
-        this.add_child(this._label);
-        if (!showMonitorName) this._label.hide();
-        this.add_child(this._layoutsBox);
-
-        parent.add_child(this);
-
-        const selectedIndex = layouts.findIndex((lay) => lay.id === selectedId);
-        const hasGaps = Settings.get_inner_gaps(1).top > 0;
-
-        const layoutHeight: number = 36;
-        const layoutWidth: number = 64; // 16:9 ratio. -> (16*layoutHeight) / 9 and then rounded to int
-
-        this._layoutsButtons = layouts.map((lay, ind) => {
-            const btn = new LayoutButton(
-                this._layoutsBox,
-                lay,
-                hasGaps ? 2 : 0,
-                layoutHeight,
-                layoutWidth,
-            );
-            btn.connect(
-                'clicked',
-                () => !btn.checked && this.emit('selected-layout', lay.id),
-            );
-            if (ind === selectedIndex) btn.set_checked(true);
-            return btn;
-        });
-    }
-
-    public selectLayout(selectedId: string) {
-        const selectedIndex = GlobalState.get().layouts.findIndex(
-            (lay) => lay.id === selectedId,
-        );
-        this._layoutsButtons.forEach((btn, ind) =>
-            btn.set_checked(ind === selectedIndex),
-        );
-    }
-
-    public updateMonitorName(
-        showMonitorName: boolean,
-        monitorsDetails: {
-            name: string;
-            index?: number;
-            x?: number;
-            y?: number;
-            height?: number;
-            width?: number;
-        }[],
-    ) {
-        if (!showMonitorName) this._label.hide();
-        else this._label.show();
-
-        debug(`updateMonitorName: monitor=${this._monitor.index}, x=${this._monitor.x}, y=${this._monitor.y}`);
-        debug(`updateMonitorName: monitorsDetails=${JSON.stringify(monitorsDetails)}`);
-
-        // Try to match by index first, then fall back to coordinates
-        let details = monitorsDetails.find(
-            (m) => m.index === this._monitor.index,
-        );
-        if (details) {
-            debug(`updateMonitorName: matched by index ${this._monitor.index}`);
-        }
-        if (!details) {
-            details = monitorsDetails.find(
-                (m) => m.x === this._monitor.x && m.y === this._monitor.y,
-            );
-            if (details) {
-                debug(`updateMonitorName: matched by coordinates (${this._monitor.x}, ${this._monitor.y})`);
-            }
-        }
-        if (!details) {
-            debug(`updateMonitorName: no match found for monitor ${this._monitor.index}`);
-            return;
-        }
-
-        debug(`updateMonitorName: setting label to "${details.name}"`);
-        this._label.set_text(details.name);
-    }
-}
+const LAYOUT_HEIGHT: number = 36;
+const LAYOUT_WIDTH: number = 64; // 16:9 ratio. -> (16*layoutHeight) / 9 and then rounded to int
+const GAPS = 2;
 
 export default class DefaultMenu implements CurrentMenu {
     private readonly _signals: SignalHandling;
     private readonly _indicator: Indicator;
+    private readonly _menu: PopupMenu.PopupMenu;
 
-    private _layoutsRows: LayoutsRow[];
     private _container: St.BoxLayout;
-    private _scalingFactor: number;
+    private _screenMap: ScreenMap | null;
+    private _layoutsBox: St.BoxLayout | null;
+    private _highlight: ScreenHighlight;
+    private _selectedScreenKey: string | undefined;
+    private _enableScalingFactor: boolean;
     private _children: St.Widget[];
     private _openPrefsFn: () => void;
 
     constructor(indicator: Indicator, enableScalingFactor: boolean, openPrefsFn: () => void) {
         this._indicator = indicator;
+        this._menu = indicator.menu as PopupMenu.PopupMenu;
         this._signals = new SignalHandling();
         this._openPrefsFn = openPrefsFn;
+        this._enableScalingFactor = enableScalingFactor;
         this._children = [];
+        this._screenMap = null;
+        this._layoutsBox = null;
         const layoutsPopupMenu = new PopupMenu.PopupBaseMenuItem({
             style_class: 'indicator-menu-item',
+            // a click next to a button must not close the menu
+            activate: false,
+            // the keyboard can only reach the buttons if the item has no focus itself
+            can_focus: false,
         });
         this._children.push(layoutsPopupMenu);
         this._container = new St.BoxLayout({
@@ -173,200 +62,134 @@ export default class DefaultMenu implements CurrentMenu {
             ...widgetOrientation(true),
         });
         layoutsPopupMenu.add_child(this._container);
-        (this._indicator.menu as PopupMenu.PopupMenu).addMenuItem(
-            layoutsPopupMenu,
-        );
+        this._menu.addMenuItem(layoutsPopupMenu);
 
-        if (enableScalingFactor) {
-            const monitor = Main.layoutManager.findMonitorForActor(
-                this._container,
-            );
-            const scalingFactor = getMonitorScalingFactor(
-                monitor?.index ?? Main.layoutManager.primaryIndex,
-            );
-            enableScalingFactorSupport(this._container, scalingFactor);
-        }
-        this._scalingFactor = getScalingFactorOf(this._container)[1];
+        this._highlight = new ScreenHighlight(this._menu.actor);
 
-        this._layoutsRows = [];
-        this._drawLayouts();
-        // update the layouts shown by the indicator when they are modified
+        this._draw();
         this._signals.connect(
-            Settings,
-            Settings.KEY_SETTING_LAYOUTS_JSON,
-            () => {
-                this._drawLayouts();
+            GlobalState.get(),
+            GlobalState.SIGNAL_LAYOUTS_CHANGED,
+            () => this._draw(),
+        );
+        this._signals.connect(Settings, Settings.KEY_INNER_GAPS, () =>
+            this._draw(),
+        );
+        this._signals.connect(
+            this._menu,
+            'open-state-changed',
+            (_menu: PopupMenu.PopupMenu, isOpen: boolean) => {
+                if (isOpen) this._selectScreen(this._getMenuScreen());
+                else this._highlight.hide();
             },
         );
-        this._signals.connect(Settings, Settings.KEY_INNER_GAPS, () => {
-            this._drawLayouts();
-        });
-
-        // if the selected layout was changed externaly, update the selected button
-        this._signals.connect(
-            Settings,
-            Settings.KEY_SETTING_SELECTED_LAYOUTS,
-            () => {
-                this._updateScaling();
-                if (this._layoutsRows.length !== getMonitors().length)
-                    this._drawLayouts();
-
-                const selected_layouts = Settings.get_selected_layouts();
-                const wsIndex =
-                    global.workspaceManager.get_active_workspace_index();
-                getMonitors().forEach((m, index) => {
-                    const selectedId =
-                        wsIndex < selected_layouts.length
-                            ? selected_layouts[wsIndex][index]
-                            : GlobalState.get().layouts[0].id;
-                    this._layoutsRows[index].selectLayout(selectedId);
-                });
-            },
-        );
-
-        this._signals.connect(
-            global.workspaceManager,
-            'active-workspace-changed',
-            () => {
-                const selected_layouts = Settings.get_selected_layouts();
-                const wsIndex =
-                    global.workspaceManager.get_active_workspace_index();
-                getMonitors().forEach((m, index) => {
-                    const selectedId =
-                        wsIndex < selected_layouts.length
-                            ? selected_layouts[wsIndex][index]
-                            : GlobalState.get().layouts[0].id;
-                    this._layoutsRows[index].selectLayout(selectedId);
-                });
-            },
-        );
-
-        this._signals.connect(Main.layoutManager, 'monitors-changed', () => {
-            if (!enableScalingFactor) return;
-
-            const monitor = Main.layoutManager.findMonitorForActor(
-                this._container,
-            );
-            const scalingFactor = getMonitorScalingFactor(
-                monitor?.index ?? Main.layoutManager.primaryIndex,
-            );
-            enableScalingFactorSupport(this._container, scalingFactor);
-
-            this._updateScaling();
-            if (this._layoutsRows.length !== getMonitors().length)
-                this._drawLayouts();
-
-            // compute monitors details and update labels asynchronously (if we have successful results...)
-            this._computeMonitorsDetails();
-        });
-
-        // compute monitors details and update labels asynchronously (if we have successful results...)
-        this._computeMonitorsDetails();
 
         const buttonsPopupMenu = this._buildEditingButtonsRow();
-        (this._indicator.menu as PopupMenu.PopupMenu).addMenuItem(
-            buttonsPopupMenu,
-        );
+        this._menu.addMenuItem(buttonsPopupMenu);
         this._children.push(buttonsPopupMenu);
     }
 
-    // compute monitors details and update labels asynchronously (if we have successful results...)
-    private _computeMonitorsDetails() {
-        if (getMonitors().length === 1) {
-            this._layoutsRows.forEach((lr) => lr.updateMonitorName(false, []));
-            return;
+    // the screen where the menu opens
+    private _getMenuScreen(): Screen | undefined {
+        return GlobalState.get().screens[
+            Main.layoutManager.findIndexForActor(this._indicator)
+        ];
+    }
+
+    private _draw() {
+        this._container.destroy_all_children();
+        this._highlight.hide();
+        this._screenMap = null;
+
+        const screens = GlobalState.get().screens;
+        const menuScreen = this._getMenuScreen();
+        if (this._enableScalingFactor && menuScreen) {
+            enableScalingFactorSupport(
+                this._container,
+                getMonitorScalingFactor(menuScreen.index),
+            );
         }
 
-        // GNOME 49+ has Meta.Monitor with get_display_name()
-        const monitorsDetails: {
-            name: string;
-            index: number;
-            x: number;
-            y: number;
-        }[] | undefined = this._get_display_name();
-
-        if (monitorsDetails) {
-            this._layoutsRows.forEach((lr) =>
-                lr.updateMonitorName(true, monitorsDetails),
-            );
-            return;
-        }
-
-        // Fallback for GNOME < 49: use subprocess with Gdk
-        try {
-            // Since Gdk.Monitor has monitor's name but we can't import Gdk into gnome-shell, we run a gjs code in a subprocess.
-            // This code will just get all the monitors, printing into JSON format to stdout each monitor's name and geometry.
-            // If we are successfull, we parse the stdout of the subprocess and update monitor's name
-            const proc = Gio.Subprocess.new(
-                ['gjs', '-m', `${this._indicator.path}/monitorDescription.js`],
-                Gio.SubprocessFlags.STDOUT_PIPE |
-                    Gio.SubprocessFlags.STDERR_PIPE,
-            );
-
-            proc.communicate_utf8_async(
-                null,
-                null,
-                (pr: Gio.Subprocess | null, res: Gio.AsyncResult) => {
-                    if (!pr) return;
-
-                    const [, stdout, stderr] = pr.communicate_utf8_finish(res);
-                    if (pr.get_successful()) {
-                        debug(stdout);
-                        const parsedMonitorsDetails = JSON.parse(stdout);
-                        this._layoutsRows.forEach((lr) =>
-                            lr.updateMonitorName(true, parsedMonitorsDetails),
-                        );
-                    } else {
-                        debug('error:', stderr);
-                    }
+        if (screens.length > 1) {
+            const mapBox = new St.BoxLayout();
+            this._container.add_child(mapBox);
+            this._screenMap = new ScreenMap({
+                parent: mapBox,
+                screens,
+                gapSize: this._gapSize,
+                onSelect: (screen) => {
+                    // fewer layouts must not shrink the menu, it would move
+                    // the map away from under the pointer
+                    mapBox.set_width(mapBox.width);
+                    this._selectScreen(screen);
                 },
-            );
-        } catch (e) {
-            debug(e);
-        }
-    }
-
-    // Use GNOME 49+'s Meta.Monitor with get_display_name()
-    private _get_display_name() {
-        const monitorManager = global.backend.get_monitor_manager();
-        if (!monitorManager.get_logical_monitors) return undefined;
-
-        const logicalMonitors = monitorManager.get_logical_monitors();
-        if (!logicalMonitors || logicalMonitors.length <= 0) return undefined;
-
-        const monitorsDetails: {
-            name: string;
-            index: number;
-            x: number;
-            y: number;
-        }[] = [];
-        logicalMonitors.forEach(logicalMonitor => {
-            const metaMonitors = logicalMonitor.get_monitors();
-            if (metaMonitors.length <= 0) return;
-
-            const metaMonitor = metaMonitors[0];
-            if (!metaMonitor.get_display_name) return;
-
-            // MetaLogicalMonitor has x, y as direct properties
-            const x = (logicalMonitor as any).x ?? 0;
-            const y = (logicalMonitor as any).y ?? 0;
-            monitorsDetails.push({
-                name: metaMonitor.get_display_name(),
-                index: logicalMonitor.get_number(),
-                x,
-                y,
+                onHighlight: (screen) => {
+                    // the boxes still get the pointer while the menu fades out
+                    if (screen && this._menu.isOpen)
+                        this._highlight.showOn(screen);
+                    else this._highlight.hide();
+                },
             });
-        });
+        }
 
-        return monitorsDetails;
+        this._layoutsBox = new St.BoxLayout({
+            xAlign: Clutter.ActorAlign.CENTER,
+            xExpand: true,
+            style: 'spacing: 8px',
+            ...widgetOrientation(true),
+        });
+        this._container.add_child(this._layoutsBox);
+        this._selectScreen(
+            screens.find((s) => s.key === this._selectedScreenKey) ??
+                menuScreen,
+        );
     }
 
-    private _updateScaling() {
-        const newScalingFactor = getScalingFactorOf(this._container)[1];
-        if (this._scalingFactor === newScalingFactor) return;
+    private get _gapSize(): number {
+        return Settings.get_inner_gaps(1).top > 0 ? GAPS : 0;
+    }
 
-        this._scalingFactor = newScalingFactor;
-        this._drawLayouts();
+    private _selectScreen(screen: Screen | undefined) {
+        this._layoutsBox?.destroy_all_children();
+        // there are no screens at all while they are asleep
+        if (!screen) return;
+
+        this._selectedScreenKey = screen.key;
+        this._screenMap?.select(screen);
+        if (this._screenMap) {
+            this._layoutsBox?.add_child(
+                new St.Label({
+                    text: `${screen.index + 1} · ${screen.name} · ${screen.connector}`,
+                    styleClass: 'monitor-layouts-title',
+                    xAlign: Clutter.ActorAlign.CENTER,
+                }),
+            );
+        }
+
+        const row = new St.BoxLayout({
+            xAlign: Clutter.ActorAlign.CENTER,
+            styleClass: 'layouts-box-layout',
+        });
+        this._layoutsBox?.add_child(row);
+        const state = GlobalState.get();
+        const active = state.getSelectedLayoutOfMonitor(screen.index);
+        state.getAllowedLayoutsOfMonitor(screen.index).forEach((lay) => {
+            const btn = new LayoutButton(
+                row,
+                lay,
+                this._gapSize,
+                LAYOUT_HEIGHT,
+                LAYOUT_WIDTH,
+            );
+            btn.set_can_focus(true);
+            btn.set_checked(lay === active);
+            btn.connect(
+                'clicked',
+                () =>
+                    !btn.checked &&
+                    this._indicator.selectLayoutOnClick(screen.index, lay.id),
+            );
+        });
     }
 
     private _buildEditingButtonsRow() {
@@ -409,54 +232,17 @@ export default class DefaultMenu implements CurrentMenu {
 
         const buttonsPopupMenu = new PopupMenu.PopupBaseMenuItem({
             style_class: 'indicator-menu-item',
+            can_focus: false,
         });
         buttonsPopupMenu.add_child(buttonsBoxLayout);
 
         return buttonsPopupMenu;
     }
 
-    private _drawLayouts() {
-        const layouts = GlobalState.get().layouts;
-        this._container.destroy_all_children();
-        this._layoutsRows = [];
-
-        const selected_layouts = Settings.get_selected_layouts();
-        const ws_index = global.workspaceManager.get_active_workspace_index();
-        const monitors = getMonitors();
-        this._layoutsRows = monitors.map((monitor) => {
-            const ws_selected_layouts =
-                ws_index < selected_layouts.length
-                    ? selected_layouts[ws_index]
-                    : [];
-            const selectedId =
-                monitor.index < ws_selected_layouts.length
-                    ? ws_selected_layouts[monitor.index]
-                    : GlobalState.get().layouts[0].id;
-            const row = new LayoutsRow(
-                this._container,
-                layouts,
-                selectedId,
-                monitors.length > 1,
-                monitor,
-            );
-            row.connect(
-                'selected-layout',
-                (r: LayoutsRow, layoutId: string) => {
-                    this._indicator.selectLayoutOnClick(
-                        monitor.index,
-                        layoutId,
-                    );
-                },
-            );
-            return row;
-        });
-    }
-
     public destroy() {
         this._signals.disconnect();
-        this._layoutsRows.forEach((lr) => lr.destroy());
-        this._layoutsRows = [];
         this._children.forEach((c) => c.destroy());
         this._children = [];
+        this._highlight.destroy();
     }
 }

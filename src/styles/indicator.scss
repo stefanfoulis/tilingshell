@@ -24,6 +24,33 @@
     spacing: 16px;
 }
 
+.layout-button.screen-map-box {
+    padding: 0;
+    border-width: 2px;
+}
+
+.screen-map-number {
+    font-weight: bold;
+    color: white;
+    background-color: rgba(0, 0, 0, 0.5);
+    border-radius: 99px;
+    padding: 1px 7px;
+}
+
+.screen-highlight {
+    border: 8px solid white;
+    border-radius: 12px;
+}
+
+.screen-highlight-number {
+    font-size: 160px;
+    font-weight: 800;
+    color: white;
+    background-color: rgba(0, 0, 0, 0.5);
+    border-radius: 32px;
+    padding: 0 64px;
+}
+
 .monitor-layouts-title {
     //font-family: monospace;
     @include functions.fontsize(9pt);

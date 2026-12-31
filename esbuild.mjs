@@ -290,10 +290,8 @@ async function processLegacyFiles(files) {
             finalContent = `${polyfillBanner}${convertedContent}`;
         } else if (filePath.includes("prefs.js")) {
             finalContent = `${prefsBanner}${convertedContent}${prefsFooter}`;
-        } else if (!filePath.includes("monitorDescription.js")) { // add global banner to everyfile but not to monitorDescription.js
-            finalContent = `${globalBanner}${convertedContent}`;
         } else {
-            finalContent = convertedContent;
+            finalContent = `${globalBanner}${convertedContent}`;
         }
 
         await fs.writeFile(filePath, finalContent, 'utf-8');
@@ -377,11 +375,6 @@ build({
 
 function verifyImports(modules, fileName) {
     return new Promise(resolve => {
-        if (fileName.includes("monitorDescription.js")) {
-            resolve();
-            return;
-        }
-
         const content = fsSync.readFileSync(fileName, 'utf-8');
         const lines = content.split('\n');
         modules.forEach(m => {
