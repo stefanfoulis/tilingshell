@@ -24,6 +24,7 @@
 }
 
 .layout-button:hover,
+.layout-button:focus,
 .layout-button:checked {
     border-color: rgba(255, 255, 255, 0.7);
 
@@ -36,4 +37,8 @@
         border-color: #6c6c6c;
         background-color: #c4c4c4;
     }
+}
+
+.layout-button:focus {
+    border-color: white;
 }
