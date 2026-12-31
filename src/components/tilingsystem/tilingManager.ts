@@ -12,7 +12,9 @@ import {
     isTileOnContainerBorder,
     squaredEuclideanDistance,
 } from '../../utils/ui';
-import TilingLayout from '../../components/tilingsystem/tilingLayout';
+import TilingLayout, {
+    PlacedTile,
+} from '../../components/tilingsystem/tilingLayout';
 import SnapAssist from '../snapassist/snapAssist';
 import SelectionTilePreview from '../tilepreview/selectionTilePreview';
 import { ActivationKey, EdgeTilingMode } from '../../settings/settings';
@@ -24,9 +26,11 @@ import TileUtils from '../layout/TileUtils';
 import GlobalState from '../../utils/globalState';
 import { Monitor } from 'resource:///org/gnome/shell/ui/layout.js';
 import ExtendedWindow from './extendedWindow';
+import WindowPlacement from './windowPlacement';
 import EdgeTilingManager from './edgeTilingManager';
 import TouchPointer from './touchPointer';
 import { KeyBindingsDirection } from '../../keybindings';
+import { getLevel, oppositeDirection } from '../../utils/directions';
 import TilingShellWindowManager from '../../components/windowManager/tilingShellWindowManager';
 import TilingLayoutWithSuggestions from '../windowsSuggestions/tilingLayoutWithSuggestions';
 import {
@@ -314,138 +318,189 @@ export class TilingManager {
         (window as ExtendedWindow).assignedTile = undefined;
     }
 
+    /**
+     * Moves the window by one step in the direction, without leaving this
+     * monitor. A window that does not sit in a tile goes into one first.
+     * @returns the level at which the window has to enter the next monitor, if
+     * it is already at the edge of this one
+     */
     public onKeyboardMoveWindow(
         window: Meta.Window,
         direction: KeyBindingsDirection,
-        force: boolean,
-        spanFlag: boolean,
-        clamp: boolean,
-    ): boolean {
-        let destination: { rect: Mtk.Rectangle; tile: Tile } | undefined;
+    ): number | undefined {
+        const tilingLayout = this._workspaceTilingLayout.get(
+            window.get_workspace(),
+        );
+        if (!tilingLayout) return undefined;
+
         const isMaximized =
             window.maximizedHorizontally || window.maximizedVertically;
-        if (spanFlag && isMaximized) return false;
+        if (isMaximized && direction === KeyBindingsDirection.UP)
+            return getLevel(this._workArea, direction);
 
-        const currentWs = window.get_workspace();
-        const tilingLayout = this._workspaceTilingLayout.get(currentWs);
-        if (!tilingLayout) return false;
-        const windowRectCopy = window.get_frame_rect().copy();
-        const extWin = window as ExtendedWindow;
+        // A maximized window is like one that spans all the tiles.
+        const placement = (window as ExtendedWindow).placement;
+        let area: Mtk.Rectangle | undefined;
+        if (isMaximized) area = this._workArea;
+        else if (placement?.isIntact) area = placement.region;
+        const ownTiles = area ? tilingLayout.findTilesOfArea(area) : [];
 
-        if (isMaximized) {
-            switch (direction) {
-                case KeyBindingsDirection.NODIRECTION:
-                case KeyBindingsDirection.LEFT:
-                case KeyBindingsDirection.RIGHT:
-                    break;
-                case KeyBindingsDirection.DOWN:
-                    unmaximizeWindow(window);
-                    return true;
-                case KeyBindingsDirection.UP:
-                    return false;
+        let level: number;
+        let destination: PlacedTile | undefined;
+        if (area && ownTiles.length > 0) {
+            level =
+                isMaximized || !placement
+                    ? getLevel(area, direction)
+                    : placement.getLevel(direction);
+            destination = tilingLayout.findNextTile(area, direction, level);
+            if (!destination && (isMaximized || ownTiles.length > 1)) {
+                destination = tilingLayout.findLastTile(
+                    direction,
+                    level,
+                    ownTiles,
+                );
             }
+        } else {
+            const frame = window.get_frame_rect();
+            const tileBelow = tilingLayout.findTileAt({
+                x: frame.x + frame.width / 2,
+                y: frame.y + frame.height / 2,
+            });
+            if (!tileBelow) return undefined;
+            level = getLevel(frame, direction);
+            destination =
+                tilingLayout.findNextTile(tileBelow.region, direction, level) ??
+                tileBelow;
         }
 
-        // maximize the window using keybindings
+        if (destination) {
+            this._moveToTile(window, destination, direction, level);
+            return undefined;
+        }
+
+        if (direction === KeyBindingsDirection.UP && window.can_maximize()) {
+            maximizeWindow(window);
+            return undefined;
+        }
+        return level;
+    }
+
+    /**
+     * Takes over a window that leaves another monitor in the direction. It goes
+     * into the tile at the edge it comes in through.
+     */
+    public onKeyboardEnterWindow(
+        window: Meta.Window,
+        direction: KeyBindingsDirection,
+        level: number,
+    ) {
+        const destination = this._workspaceTilingLayout
+            .get(window.get_workspace())
+            ?.findLastTile(oppositeDirection(direction), level);
+        if (!destination) return;
+
+        // unmaximizing would animate on the monitor the window leaves
+        if (window.maximizedHorizontally || window.maximizedVertically)
+            Main.wm.skipNextEffect(window.get_compositor_private());
+        this._moveToTile(window, destination, direction, level);
+    }
+
+    private _moveToTile(
+        window: Meta.Window,
+        { tile, region, rect }: PlacedTile,
+        direction: KeyBindingsDirection,
+        level: number,
+    ) {
+        this._rememberOriginalSize(window);
+        if (window.maximizedHorizontally || window.maximizedVertically)
+            unmaximizeWindow(window);
+
+        this._easeWindowRect(window, rect);
+        // ensure the assigned tile is a COPY
+        (window as ExtendedWindow).assignedTile = new Tile({ ...tile });
+        WindowPlacement.record(window, region, rect, { direction, level });
+    }
+
+    /** Keeps the size of a floating window, before it is tiled. */
+    private _rememberOriginalSize(window: Meta.Window) {
+        const extWin = window as ExtendedWindow;
+        if (
+            extWin.assignedTile ||
+            // maximizing drops the assigned tile, but the window returns to it
+            extWin.placement?.isIntact ||
+            window.maximizedHorizontally ||
+            window.maximizedVertically
+        )
+            return;
+        extWin.originalSize = window.get_frame_rect().copy();
+    }
+
+    public onKeyboardCenterWindow(window: Meta.Window) {
+        const frame = window.get_frame_rect();
+        const rect = buildRectangle({
+            x: this._workArea.x + this._workArea.width / 2 - frame.width / 2,
+            y: this._workArea.y + this._workArea.height / 2 - frame.height / 2,
+            width: frame.width,
+            height: frame.height,
+        });
+
+        this._rememberOriginalSize(window);
+        if (window.maximizedHorizontally || window.maximizedVertically)
+            unmaximizeWindow(window);
+        this._easeWindowRect(window, rect);
+    }
+
+    public onKeyboardSpanWindow(
+        window: Meta.Window,
+        direction: KeyBindingsDirection,
+    ) {
+        const tilingLayout = this._workspaceTilingLayout.get(
+            window.get_workspace(),
+        );
+        if (!tilingLayout) return;
+        const extWin = window as ExtendedWindow;
+
         if (
             direction === KeyBindingsDirection.UP &&
-            extWin.assignedTile &&
             extWin.assignedTile?.y === 0
         ) {
             maximizeWindow(window);
-            return true;
+            return;
         }
 
-        // find the nearest tile
-        // direction is NODIRECTION -> move to the center of the screen
-        if (direction === KeyBindingsDirection.NODIRECTION) {
-            const rect = buildRectangle({
-                x:
-                    this._workArea.x +
-                    this._workArea.width / 2 -
-                    windowRectCopy.width / 2,
-                y:
-                    this._workArea.y +
-                    this._workArea.height / 2 -
-                    windowRectCopy.height / 2,
-                width: windowRectCopy.width,
-                height: windowRectCopy.height,
-            });
-            destination = {
-                rect,
-                tile: TileUtils.build_tile(rect, this._workArea),
-            };
-        } else if (window.get_monitor() === this._monitor.index) {
-            const enlargeFactor = Math.max(
-                64, // if the gaps are all 0 we choose 64 instead
-                tilingLayout.innerGaps.right,
-                tilingLayout.innerGaps.left,
-                tilingLayout.innerGaps.top,
-                tilingLayout.innerGaps.bottom,
-            );
-            destination = tilingLayout.findNearestTileDirection(
-                windowRectCopy,
-                direction,
-                clamp,
-                enlargeFactor,
-            );
-        } else {
-            destination = tilingLayout.findNearestTile(windowRectCopy);
-        }
+        const frame = window.get_frame_rect().copy();
+        const enlargeFactor = Math.max(
+            64, // if the gaps are all 0 we choose 64 instead
+            tilingLayout.innerGaps.right,
+            tilingLayout.innerGaps.left,
+            tilingLayout.innerGaps.top,
+            tilingLayout.innerGaps.bottom,
+        );
+        const destination = tilingLayout.findNearestTileDirection(
+            frame,
+            direction,
+            enlargeFactor,
+        );
+        if (!destination) return;
 
-        // if the window is already on the desired tile
+        // the window is already on the desired tile
+        const { tile } = destination;
         if (
-            window.get_monitor() === this._monitor.index &&
-            destination &&
-            !window.maximizedHorizontally &&
-            !window.maximizedVertically &&
-            (window as ExtendedWindow).assignedTile &&
-            (window as ExtendedWindow).assignedTile?.x === destination.tile.x &&
-            (window as ExtendedWindow).assignedTile?.y === destination.tile.y &&
-            (window as ExtendedWindow).assignedTile?.width ===
-                destination.tile.width &&
-            (window as ExtendedWindow).assignedTile?.height ===
-                destination.tile.height
+            extWin.assignedTile?.x === tile.x &&
+            extWin.assignedTile.y === tile.y &&
+            extWin.assignedTile.width === tile.width &&
+            extWin.assignedTile.height === tile.height
         )
-            return true;
+            return;
 
-        // there isn't a tile near the window
-        if (!destination) {
-            if (spanFlag) return false;
-
-            // handle maximize of window
-            if (
-                direction === KeyBindingsDirection.UP &&
-                window.can_maximize()
-            ) {
-                maximizeWindow(window);
-                return true;
-            }
-            return false;
-        }
-
-        if (!(window as ExtendedWindow).assignedTile && !isMaximized)
-            (window as ExtendedWindow).originalSize = windowRectCopy;
-
-        if (spanFlag) {
-            destination.rect = destination.rect.union(windowRectCopy);
-            destination.tile = TileUtils.build_tile(
-                destination.rect,
-                this._workArea,
-            );
-        }
-
-        if (isMaximized) unmaximizeWindow(window);
-
-        this._easeWindowRect(window, destination.rect, false, force);
-
-        if (direction !== KeyBindingsDirection.NODIRECTION) {
-            // ensure the assigned tile is a COPY
-            (window as ExtendedWindow).assignedTile = new Tile({
-                ...destination.tile,
-            });
-        }
-        return true;
+        this._rememberOriginalSize(window);
+        const rect = destination.rect.union(frame);
+        const region = destination.region.union(
+            extWin.placement?.isIntact ? extWin.placement.region : frame,
+        );
+        this._easeWindowRect(window, rect);
+        extWin.assignedTile = TileUtils.build_tile(rect, this._workArea);
+        WindowPlacement.record(window, region, rect);
     }
 
     /**
@@ -948,6 +1003,7 @@ export class TilingManager {
             ...TileUtils.build_tile(selectedTilesRect, this._workArea),
         });
         this._easeWindowRect(window, desiredWindowRect);
+        WindowPlacement.record(window, selectedTilesRect, desiredWindowRect);
 
         // Sync the desktop layout to match the snap-assisted layout if enabled
         if (wasSnapAssistingLayout && Settings.SNAP_ASSIST_SYNC_LAYOUT) {
@@ -1043,27 +1099,35 @@ export class TilingManager {
         const windowActor = window.get_compositor_private() as Clutter.Actor;
 
         const beforeRect = window.get_frame_rect();
-        // do not animate the window if it will not move or scale
-        if (
-            destRect.x === beforeRect.x &&
-            destRect.y === beforeRect.y &&
-            destRect.width === beforeRect.width &&
-            destRect.height === beforeRect.height
-        )
-            return;
-
-        // apply animations when tiling the window
-        windowActor.remove_all_transitions();
-        // @ts-expect-error "Main.wm has the "private" function _prepareAnimationInfo"
-        Main.wm._prepareAnimationInfo(
-            global.windowManager,
-            windowActor,
-            beforeRect.copy(),
-            Meta.SizeChange.UNMAXIMIZE,
-        );
+        // Do not animate the window if it will not move or scale. It still has
+        // to be told where to go: the client may not have answered an earlier
+        // move or unmaximize yet, which would take it somewhere else.
+        if (!destRect.equal(beforeRect)) {
+            // apply animations when tiling the window
+            windowActor.remove_all_transitions();
+            // @ts-expect-error "Main.wm has the "private" function _prepareAnimationInfo"
+            Main.wm._prepareAnimationInfo(
+                global.windowManager,
+                windowActor,
+                beforeRect.copy(),
+                Meta.SizeChange.UNMAXIMIZE,
+            );
+        }
 
         // move and resize the window to the current selection
         window.move_to_monitor(this._monitor.index);
+        if (window.get_monitor() !== this._monitor.index) {
+            // Mutter does not switch the monitor while the client still has to
+            // answer an earlier resize. But it limits the new size to the work
+            // area of the monitor that holds most of the current frame.
+            window.move_frame(
+                user_op,
+                this._workArea.x +
+                    Math.round((this._workArea.width - beforeRect.width) / 2),
+                this._workArea.y +
+                    Math.round((this._workArea.height - beforeRect.height) / 2),
+            );
+        }
         if (force) window.move_frame(user_op, destRect.x, destRect.y);
         window.move_resize_frame(
             user_op,
@@ -1281,16 +1345,10 @@ export class TilingManager {
         // abort if there is an invalid selection
         if (destinationRect.width <= 0 || destinationRect.height <= 0) return;
 
-        const isMaximized =
-            window.maximizedHorizontally || window.maximizedVertically;
-        const rememberOriginalSize = !isMaximized;
-        if (isMaximized) unmaximizeWindow(window);
+        this._rememberOriginalSize(window);
+        if (window.maximizedHorizontally || window.maximizedVertically)
+            unmaximizeWindow(window);
 
-        if (rememberOriginalSize && !(window as ExtendedWindow).assignedTile) {
-            (window as ExtendedWindow).originalSize = window
-                .get_frame_rect()
-                .copy();
-        }
         (window as ExtendedWindow).assignedTile = TileUtils.build_tile(
             buildRectangle({
                 x: scaledRect.x,
@@ -1311,6 +1369,7 @@ export class TilingManager {
         } else {
             this._easeWindowRect(window, destinationRect);
         }
+        WindowPlacement.record(window, scaledRect, destinationRect);
     }
 
     public onTileFromWindowMenu(tile: Tile, window: Meta.Window) {

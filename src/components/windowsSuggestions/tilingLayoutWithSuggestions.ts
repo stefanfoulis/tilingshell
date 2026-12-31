@@ -5,6 +5,7 @@ import { buildRectangle, isPointInsideRect } from '../../utils/ui';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import GlobalState from '../../utils/globalState';
 import ExtendedWindow from '../tilingsystem/extendedWindow';
+import WindowPlacement from '../tilingsystem/windowPlacement';
 import SuggestedWindowPreview from './suggestedWindowPreview';
 import Tile from '../../components/layout/Tile';
 import LayoutWidget from '../../components/layout/LayoutWidget';
@@ -336,15 +337,16 @@ export default class TilingLayoutWithSuggestions extends LayoutWidget<Suggestion
         // create a static clone and hide the live clone
         // then we can change the actual window size
         // without showing that to the user
+        const destinationRect = buildRectangle({
+            x: preview.innerX,
+            y: preview.innerY,
+            width: preview.innerWidth,
+            height: preview.innerHeight,
+        });
         TilingShellWindowManager.easeMoveWindow({
             window: nonTiledWin,
             from: cloneRect,
-            to: buildRectangle({
-                x: preview.innerX,
-                y: preview.innerY,
-                width: preview.innerWidth,
-                height: preview.innerHeight,
-            }),
+            to: destinationRect,
             duration: ANIMATION_SPEED * 1.8,
             monitorIndex,
         });
@@ -352,6 +354,7 @@ export default class TilingLayoutWithSuggestions extends LayoutWidget<Suggestion
         (nonTiledWin as ExtendedWindow).assignedTile = new Tile({
             ...preview.tile,
         });
+        WindowPlacement.record(nonTiledWin, preview.rect, destinationRect);
         // hide the live clone, since we have a clone animating on top of it
         suggestedWin.opacity = 0;
         // begin hiding the preview. Destroy it when it is hidden

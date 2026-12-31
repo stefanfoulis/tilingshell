@@ -8,12 +8,25 @@ import Tile from '../layout/Tile';
 import {
     buildRectangle,
     buildTileGaps,
+    clampPointInsideRect,
     isPointInsideRect,
     squaredEuclideanDistance,
 } from '../../utils/ui';
 import TileUtils from '../../components/layout/TileUtils';
 import GlobalState from '../../utils/globalState';
 import { KeyBindingsDirection } from '../../keybindings';
+import {
+    EDGE_TOLERANCE,
+    findNeighbour,
+    findOutermost,
+} from '../../utils/directions';
+
+/** A tile of the layout at its place on the screen. */
+export interface PlacedTile {
+    tile: Tile;
+    region: Mtk.Rectangle; // the whole area of the tile
+    rect: Mtk.Rectangle; // the area for the window, without the gaps
+}
 
 class DynamicTilePreview extends TilePreview {
     static { registerGObjectClass(this) }
@@ -360,14 +373,13 @@ export default class TilingLayout extends LayoutWidget<DynamicTilePreview> {
         return [true, results];
     }
 
-    // enlarge the side of the direction and search a tile that contains that point
-    // clamp to ensure we do not go outside of the container area (e.g. the screen)
+    // enlarge the side of the direction and search a tile that contains that point,
+    // without going outside of the container area (e.g. the screen)
     public findNearestTileDirection(
         source: Mtk.Rectangle,
         direction: KeyBindingsDirection,
-        clamp: boolean,
         enlarge: number,
-    ): { rect: Mtk.Rectangle; tile: Tile } | undefined {
+    ): PlacedTile | undefined {
         if (direction === KeyBindingsDirection.NODIRECTION) return undefined;
 
         const sourceCoords = {
@@ -390,27 +402,16 @@ export default class TilingLayout extends LayoutWidget<DynamicTilePreview> {
                 break;
         }
 
-        // if the point to search is outside the container
-        if (
-            sourceCoords.x < this._containerRect.x ||
-            sourceCoords.x >
-                this._containerRect.width + this._containerRect.x ||
-            sourceCoords.y < this._containerRect.y ||
-            sourceCoords.y > this._containerRect.height + this._containerRect.y
-        ) {
-            if (!clamp) return undefined; // we can already return undefined
-
-            sourceCoords.x = Math.clamp(
-                sourceCoords.x,
-                this._containerRect.x,
-                this._containerRect.width + this._containerRect.x,
-            );
-            sourceCoords.y = Math.clamp(
-                sourceCoords.y,
-                this._containerRect.y,
-                this._containerRect.height + this._containerRect.y,
-            );
-        }
+        sourceCoords.x = Math.clamp(
+            sourceCoords.x,
+            this._containerRect.x,
+            this._containerRect.width + this._containerRect.x,
+        );
+        sourceCoords.y = Math.clamp(
+            sourceCoords.y,
+            this._containerRect.y,
+            this._containerRect.height + this._containerRect.y,
+        );
 
         // uncomment to show debugging
         /* global.windowGroup
@@ -427,64 +428,82 @@ export default class TilingLayout extends LayoutWidget<DynamicTilePreview> {
         });
         global.windowGroup.add_child(debugWidget);*/
 
-        for (let i = 0; i < this._previews.length; i++) {
-            const previewFound = this._previews[i];
-            if (isPointInsideRect(sourceCoords, previewFound.rect)) {
-                return {
-                    rect: buildRectangle({
-                        x: previewFound.innerX,
-                        y: previewFound.innerY,
-                        width: previewFound.innerWidth,
-                        height: previewFound.innerHeight,
-                    }),
-                    tile: previewFound.tile,
-                };
-            }
-        }
-
-        return undefined;
+        return this.placedTiles.find(({ region }) =>
+            isPointInsideRect(sourceCoords, region),
+        );
     }
 
-    public findNearestTile(
-        source: Mtk.Rectangle,
-    ): { rect: Mtk.Rectangle; tile: Tile } | undefined {
-        let previewFound: DynamicTilePreview | undefined;
-        let bestDistance = -1;
-
-        const sourceCenter = {
-            x: source.x + source.width / 2,
-            y: source.y + source.height / 2,
-        };
-
-        for (let i = 0; i < this._previews.length; i++) {
-            const preview = this._previews[i];
-
-            const previewCenter = {
-                x: preview.innerX + preview.innerWidth / 2,
-                y: preview.innerY + preview.innerHeight / 2,
-            };
-
-            const euclideanDistance = squaredEuclideanDistance(
-                previewCenter,
-                sourceCenter,
-            );
-
-            if (!previewFound || euclideanDistance < bestDistance) {
-                previewFound = preview;
-                bestDistance = euclideanDistance;
-            }
-        }
-
-        if (!previewFound) return undefined;
-
-        return {
+    public get placedTiles(): PlacedTile[] {
+        return this._previews.map((preview) => ({
+            tile: preview.tile,
+            region: preview.rect,
             rect: buildRectangle({
-                x: previewFound.innerX,
-                y: previewFound.innerY,
-                width: previewFound.innerWidth,
-                height: previewFound.innerHeight,
+                x: preview.innerX,
+                y: preview.innerY,
+                width: preview.innerWidth,
+                height: preview.innerHeight,
             }),
-            tile: previewFound.tile,
-        };
+        }));
+    }
+
+    /**
+     * Returns the tiles which make up the area, or none if the area does not
+     * follow the borders of the tiles.
+     */
+    public findTilesOfArea(area: Mtk.Rectangle): PlacedTile[] {
+        // Some tiling methods apply the proportions of a tile to the whole work
+        // area, others to the work area without the outer gaps.
+        const { top, right, bottom, left } = this._outerGaps;
+        const tolerance = EDGE_TOLERANCE + Math.max(top, right, bottom, left);
+        const contains = (outer: Mtk.Rectangle, inner: Mtk.Rectangle) =>
+            inner.x >= outer.x - tolerance &&
+            inner.y >= outer.y - tolerance &&
+            inner.x + inner.width <= outer.x + outer.width + tolerance &&
+            inner.y + inner.height <= outer.y + outer.height + tolerance;
+
+        const tiles = this.placedTiles.filter(({ region }) =>
+            contains(area, region),
+        );
+        if (tiles.length === 0) return [];
+
+        const covered = tiles
+            .map(({ region }) => region)
+            .reduce((union, region) => union.union(region));
+        return contains(covered, area) ? tiles : [];
+    }
+
+    /** Returns the tile under the point, or the nearest one. */
+    public findTileAt(point: { x: number; y: number }): PlacedTile | undefined {
+        const distance = ({ region }: PlacedTile) =>
+            squaredEuclideanDistance(point, clampPointInsideRect(point, region));
+        return this.placedTiles.reduce(
+            (best: PlacedTile | undefined, tile) =>
+                best && distance(best) <= distance(tile) ? best : tile,
+            undefined,
+        );
+    }
+
+    /** Returns the tile next to the area, preferably the one at the level. */
+    public findNextTile(
+        area: Mtk.Rectangle,
+        direction: KeyBindingsDirection,
+        level: number,
+    ): PlacedTile | undefined {
+        return findNeighbour(
+            area,
+            direction,
+            level,
+            this.placedTiles,
+            ({ region }) => region,
+        );
+    }
+
+    /** Returns the last of the tiles in the direction, closest to the level. */
+    public findLastTile(
+        direction: KeyBindingsDirection,
+        level: number,
+        tiles: PlacedTile[] = this.placedTiles,
+    ): PlacedTile | undefined {
+        return findOutermost(direction, level, tiles, ({ region }) => region);
     }
 }

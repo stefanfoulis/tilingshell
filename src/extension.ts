@@ -47,9 +47,11 @@ import Tile from './components/layout/Tile';
 import { WindowBorderManager } from './components/windowBorder/windowBorderManager';
 import TilingShellWindowManager from './components/windowManager/tilingShellWindowManager';
 import ExtendedWindow from './components/tilingsystem/extendedWindow';
+import WindowPlacement from './components/tilingsystem/windowPlacement';
 import OverriddenAltTab from './components/altTab/overriddenAltTab';
 import { LayoutSwitcherPopup } from './components/layoutSwitcher/layoutSwitcher';
 import { unmaximizeWindow } from './utils/gnomesupport';
+import { findNeighbour } from './utils/directions';
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import { RaiseTogetherManager } from './components/raiseTogether/raiseTogetherManager';
 
@@ -132,6 +134,7 @@ export default class TilingShellExtension extends Extension {
 
         // force initialization and tracking of windows
         TilingShellWindowManager.get();
+        WindowPlacement.enable();
 
         this._fractionalScalingEnabled = isFractionalScalingEnabled(
             new Gio.Settings({ schema: 'org.gnome.mutter' }),
@@ -538,27 +541,52 @@ export default class TilingShellExtension extends Extension {
             return;
         }
 
-        const monitorTilingManager =
-            this._tilingManagers[focus_window.get_monitor()];
+        const isMaximized =
+            focus_window.maximizedHorizontally ||
+            focus_window.maximizedVertically;
+        // A tiled window can still be on its way to the monitor of its tile, or
+        // be too large for the tile and reach far into the next monitor.
+        const placement = (focus_window as ExtendedWindow).placement;
+        const monitorIndex =
+            placement?.isIntact && !isMaximized && !spanFlag
+                ? display.get_monitor_index_for_rect(placement.region)
+                : focus_window.get_monitor();
+        const monitorTilingManager = this._tilingManagers[monitorIndex];
         if (!monitorTilingManager) return;
 
-        if (
-            Settings.ENABLE_AUTO_TILING &&
-            (focus_window.maximizedHorizontally ||
-                focus_window.maximizedVertically)
-        ) {
+        if (Settings.ENABLE_AUTO_TILING && isMaximized) {
             unmaximizeWindow(focus_window);
             return;
         }
 
-        // Always clamp to the current monitor: moving a window to another
-        // monitor is GNOME's own Super+Shift+arrow "move-to-monitor" binding.
-        monitorTilingManager.onKeyboardMoveWindow(
+        if (direction === KeyBindingsDirection.NODIRECTION) {
+            monitorTilingManager.onKeyboardCenterWindow(focus_window);
+            return;
+        }
+        if (spanFlag) {
+            monitorTilingManager.onKeyboardSpanWindow(focus_window, direction);
+            return;
+        }
+
+        const level = monitorTilingManager.onKeyboardMoveWindow(
             focus_window,
             direction,
-            false,
-            spanFlag,
-            true,
+        );
+        if (level === undefined) return;
+
+        const monitors = getMonitors();
+        const nextMonitor = findNeighbour(
+            monitors[monitorIndex],
+            direction,
+            level,
+            monitors,
+            (monitor) => monitor,
+        );
+        if (!nextMonitor) return;
+        this._tilingManagers[nextMonitor.index]?.onKeyboardEnterWindow(
+            focus_window,
+            direction,
+            level,
         );
     }
 
@@ -773,6 +801,7 @@ export default class TilingShellExtension extends Extension {
         GlobalState.destroy();
         Settings.destroy();
         TilingShellWindowManager.destroy();
+        WindowPlacement.disable();
 
         debug('extension is disabled');
     }
