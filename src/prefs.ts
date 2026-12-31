@@ -27,6 +27,7 @@ import { logger } from './utils/logger';
 import { ExtensionPreferences } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 import Layout from './components/layout/Layout';
 import SettingsExport from './settings/settingsExport';
+import ScreenLayoutsPrefs from './screenLayoutsPrefs';
 import { gettext as _ } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 // @ts-expect-error "Module exists"
 import * as Config from 'resource:///org/gnome/Shell/Extensions/js/misc/config.js';
@@ -591,6 +592,9 @@ export default class TilingShellExtensionPreferences extends ExtensionPreference
         );
         layoutsGroup.add(resetBtn);
 
+        // Screens section
+        const screenLayoutsPrefs = new ScreenLayoutsPrefs(prefsPage);
+
         // Keybindings section
         const keybindingsGroup = new Adw.PreferencesGroup({
             title: _('Keybindings'),
@@ -1051,6 +1055,7 @@ export default class TilingShellExtensionPreferences extends ExtensionPreference
 
         window.searchEnabled = true;
         window.connect('close-request', () => {
+            screenLayoutsPrefs.destroy();
             Settings.destroy();
         });
 
