@@ -5,6 +5,8 @@ import SettingsOverride from '../settings/settingsOverride';
 const dconfPath = '/org/gnome/shell/extensions/tilingshell/';
 const excludedKeys: string[] = [
     Settings.KEY_SETTING_LAYOUTS_JSON,
+    // belongs to the original extension, this one must never write it
+    Settings.KEY_SETTING_SELECTED_LAYOUTS,
     Settings.KEY_LAST_VERSION_NAME_INSTALLED,
     Settings.KEY_OVERRIDDEN_SETTINGS,
 ];
@@ -21,6 +23,7 @@ export default class SettingsExport {
     }
 
     importFromString(content: string) {
+        const settings = this._excludeKeys(content);
         this.restoreToDefault();
 
         const proc = Gio.Subprocess.new(
@@ -28,7 +31,7 @@ export default class SettingsExport {
             Gio.SubprocessFlags.STDIN_PIPE,
         );
 
-        proc.communicate_utf8(content, null);
+        proc.communicate_utf8(settings, null);
 
         if (!proc.get_successful()) {
             this.restoreToDefault();
@@ -47,6 +50,8 @@ export default class SettingsExport {
             .list_keys()
             .filter((key) => key.length > 0 && !excludedKeys.includes(key))
             .forEach((key) => this._gioSettings.reset(key));
+        // without a value it would be filled again from the selected-layouts key
+        Settings.save_screen_layouts({});
     }
 
     private _dumpDconf(): string {

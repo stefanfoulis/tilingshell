@@ -118,6 +118,8 @@ export default class Settings {
     static KEY_TILE_PREVIEW_ANIMATION_TIME = 'tile-preview-animation-time';
     static KEY_SETTING_LAYOUTS_JSON = 'layouts-json';
     static KEY_SETTING_SELECTED_LAYOUTS = 'selected-layouts';
+    static KEY_SCREEN_LAYOUTS = 'screen-layouts';
+    static KEY_SCREEN_ALLOWED_LAYOUTS = 'screen-allowed-layouts';
     static KEY_WINDOW_BORDER_WIDTH = 'window-border-width';
     static KEY_ENABLE_SMART_WINDOW_BORDER_RADIUS = 'enable-smart-window-border-radius';
     static KEY_QUARTER_TILING_THRESHOLD = 'quarter-tiling-threshold';
@@ -126,7 +128,6 @@ export default class Settings {
     static KEY_ENABLE_SNAP_ASSISTANT_WINDOWS_SUGGESTIONS = 'enable-snap-assistant-windows-suggestions';
     static KEY_ENABLE_SCREEN_EDGES_WINDOWS_SUGGESTIONS = 'enable-screen-edges-windows-suggestions';
     static KEY_EDGE_TILING_MODE = 'edge-tiling-mode';
-    static KEY_SYNC_LAYOUT_ACROSS_WORKSPACES = 'sync-layout-across-workspaces';
 
     static SETTING_MOVE_WINDOW_RIGHT = 'move-window-right';
     static SETTING_MOVE_WINDOW_LEFT = 'move-window-left';
@@ -519,14 +520,6 @@ export default class Settings {
         set_string(Settings.KEY_EDGE_TILING_MODE, val);
     }
 
-    static get SYNC_LAYOUT_ACROSS_WORKSPACES(): boolean {
-        return get_boolean(Settings.KEY_SYNC_LAYOUT_ACROSS_WORKSPACES);
-    }
-
-    static set SYNC_LAYOUT_ACROSS_WORKSPACES(val: boolean) {
-        set_boolean(Settings.KEY_SYNC_LAYOUT_ACROSS_WORKSPACES, val);
-    }
-
     static get_inner_gaps(scaleFactor: number = 1): {
         top: number;
         bottom: number;
@@ -578,29 +571,21 @@ export default class Settings {
     }
 
     static get_selected_layouts(): string[][] {
-        const variant = this._settings?.get_value(
-            Settings.KEY_SETTING_SELECTED_LAYOUTS,
-        );
-        if (!variant) return [];
+        return Settings.gioSetting
+            .get_value(Settings.KEY_SETTING_SELECTED_LAYOUTS)
+            .deepUnpack() as string[][];
+    }
 
-        const result: string[][] = [];
-        // for each monitor
-        for (let i = 0; i < variant.n_children(); i++) {
-            const monitor_variant = variant.get_child_value(i);
-            if (!monitor_variant) continue;
+    static get_screen_layouts(): Record<string, string> {
+        return Settings.gioSetting
+            .get_value(Settings.KEY_SCREEN_LAYOUTS)
+            .deepUnpack() as Record<string, string>;
+    }
 
-            const n_workspaces = monitor_variant.n_children();
-            const monitor_result: string[] = [];
-            // for each workspace
-            for (let j = 0; j < n_workspaces; j++) {
-                const layout_variant = monitor_variant.get_child_value(j);
-                if (!layout_variant) continue;
-
-                monitor_result.push(layout_variant.get_string()[0]);
-            }
-            result.push(monitor_result);
-        }
-        return result;
+    static get_screen_allowed_layouts(): Record<string, string[]> {
+        return Settings.gioSetting
+            .get_value(Settings.KEY_SCREEN_ALLOWED_LAYOUTS)
+            .deepUnpack() as Record<string, string[]>;
     }
 
     static reset_layouts_json() {
@@ -719,18 +704,17 @@ export default class Settings {
         );
     }
 
-    static save_selected_layouts(ids: string[][]) {
-        if (ids.length === 0) {
-            this._settings?.reset(Settings.KEY_SETTING_SELECTED_LAYOUTS);
-            return;
-        }
-        const variants = ids.map((monitor_ids) =>
-            GLib.Variant.new_strv(monitor_ids),
+    static save_screen_layouts(layouts: Record<string, string>) {
+        Settings.gioSetting.set_value(
+            Settings.KEY_SCREEN_LAYOUTS,
+            new GLib.Variant('a{ss}', layouts),
         );
-        const result = GLib.Variant.new_array(null, variants);
-        this._settings?.set_value(
-            Settings.KEY_SETTING_SELECTED_LAYOUTS,
-            result,
+    }
+
+    static save_screen_allowed_layouts(layouts: Record<string, string[]>) {
+        Settings.gioSetting.set_value(
+            Settings.KEY_SCREEN_ALLOWED_LAYOUTS,
+            new GLib.Variant('a{sas}', layouts),
         );
     }
 

@@ -2,13 +2,15 @@ import { registerGObjectClass } from '../utils/gjs';
 import Layout from '../components/layout/Layout';
 import Settings from '../settings/settings';
 import SignalHandling from './signalHandling';
-import { GObject, Meta, Gio } from '../gi/ext';
+import { GObject, Gio } from '../gi/ext';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import { logger } from './logger';
-import { getWindows } from './ui';
-import ExtendedWindow from '../components/tilingsystem/extendedWindow';
-
-const debug = logger('GlobalState');
+import { getScreens } from './screens';
+import { Screen } from './screenMap';
+import {
+    forgetDeletedLayouts,
+    getActiveLayout,
+    getAllowedLayouts,
+} from '../settings/screenLayouts';
 
 export default class GlobalState extends GObject.Object {
     static { registerGObjectClass(this, {
@@ -31,6 +33,7 @@ export default class GlobalState extends GObject.Object {
         },
     })};
 
+    // emitted when the layouts, the screens or the layouts of a screen change
     public static SIGNAL_LAYOUTS_CHANGED = 'layouts-changed';
 
     private static _instance: GlobalState | null;
@@ -38,9 +41,7 @@ export default class GlobalState extends GObject.Object {
     private _signals: SignalHandling;
     private _layouts: Layout[];
     private _tilePreviewAnimationTime: number;
-    // if workspaces are reordered, we use this map to know which layouts where selected
-    // to each workspace and we save the new ordering in the settings
-    private _selected_layouts: Map<Meta.Workspace, string[]>; // used to handle reordering of workspaces
+    private _screens: Screen[];
 
     static get(): GlobalState {
         if (!this._instance) this._instance = new GlobalState();
@@ -62,8 +63,8 @@ export default class GlobalState extends GObject.Object {
         this._signals = new SignalHandling();
         this._layouts = Settings.get_layouts_json();
         this._tilePreviewAnimationTime = 100;
-        this._selected_layouts = new Map();
-        this.validate_selected_layouts();
+        this._screens = getScreens();
+        this._migrateSelectedLayouts();
 
         Settings.bind(
             Settings.KEY_TILE_PREVIEW_ANIMATION_TIME,
@@ -80,163 +81,40 @@ export default class GlobalState extends GObject.Object {
             },
         );
 
+        this._signals.connect(Settings, Settings.KEY_SCREEN_LAYOUTS, () =>
+            this.emit(GlobalState.SIGNAL_LAYOUTS_CHANGED),
+        );
         this._signals.connect(
             Settings,
-            Settings.KEY_SETTING_SELECTED_LAYOUTS,
-            () => {
-                const selected_layouts = Settings.get_selected_layouts();
-                if (selected_layouts.length === 0) {
-                    this.validate_selected_layouts();
-                    return;
-                }
-
-                const defaultLayout: Layout = this._layouts[0];
-                const n_monitors = Main.layoutManager.monitors.length;
-                const n_workspaces = global.workspaceManager.get_n_workspaces();
-                for (let i = 0; i < n_workspaces; i++) {
-                    const ws =
-                        global.workspaceManager.get_workspace_by_index(i);
-                    if (!ws) continue;
-
-                    const monitors_layouts =
-                        i < selected_layouts.length
-                            ? selected_layouts[i]
-                            : [defaultLayout.id];
-                    while (monitors_layouts.length < n_monitors)
-                        monitors_layouts.push(defaultLayout.id);
-                    while (monitors_layouts.length > n_monitors)
-                        monitors_layouts.pop();
-
-                    this._selected_layouts.set(ws, monitors_layouts);
-                }
-            },
+            Settings.KEY_SCREEN_ALLOWED_LAYOUTS,
+            () => this.emit(GlobalState.SIGNAL_LAYOUTS_CHANGED),
         );
+        this._signals.connect(Main.layoutManager, 'monitors-changed', () => {
+            this._screens = getScreens();
+            this.emit(GlobalState.SIGNAL_LAYOUTS_CHANGED);
+        });
+    }
 
-        this._signals.connect(
-            global.workspaceManager,
-            'workspace-added',
-            (_, index: number) => {
-                const n_workspaces = global.workspaceManager.get_n_workspaces();
-                const newWs =
-                    global.workspaceManager.get_workspace_by_index(index);
-                if (!newWs) return;
+    // Fill the layouts of the screens from the setting of the original extension,
+    // which has a list for each workspace with a layout for each monitor index.
+    private _migrateSelectedLayouts() {
+        if (Settings.gioSetting.get_user_value(Settings.KEY_SCREEN_LAYOUTS))
+            return;
 
-                debug(`added workspace ${index}`);
+        const [firstWorkspace] = Settings.get_selected_layouts();
+        if (!firstWorkspace) return;
 
-                const secondLastWs =
-                    global.workspaceManager.get_workspace_by_index(
-                        n_workspaces - 2,
-                    );
-
-                // the new workspace must start with the same layout of the last workspace
-                // use the layout at index 0 if for some reason we cannot find the layout
-                // of the last workspace
-                const secondLastWsLayoutsId = secondLastWs
-                    ? (this._selected_layouts.get(secondLastWs) ?? [])
-                    : [];
-                if (secondLastWsLayoutsId.length === 0) {
-                    secondLastWsLayoutsId.push(
-                        ...Main.layoutManager.monitors.map(
-                            () => this._layouts[0].id,
-                        ),
-                    );
-                }
-
-                this._selected_layouts.set(
-                    newWs,
-                    secondLastWsLayoutsId, // Main.layoutManager.monitors.map(() => layout.id),
-                );
-
-                const to_be_saved: string[][] = [];
-                for (let i = 0; i < n_workspaces; i++) {
-                    const ws =
-                        global.workspaceManager.get_workspace_by_index(i);
-                    if (!ws) continue;
-                    const monitors_layouts = this._selected_layouts.get(ws);
-                    if (!monitors_layouts) continue;
-                    to_be_saved.push(monitors_layouts);
-                }
-
-                Settings.save_selected_layouts(to_be_saved);
-            },
-        );
-
-        this._signals.connect(
-            global.workspaceManager,
-            'workspace-removed',
-            () => {
-                const newMap: Map<Meta.Workspace, string[]> = new Map();
-                const n_workspaces = global.workspaceManager.get_n_workspaces();
-                const to_be_saved: string[][] = [];
-                for (let i = 0; i < n_workspaces; i++) {
-                    const ws =
-                        global.workspaceManager.get_workspace_by_index(i);
-                    if (!ws) continue;
-                    const monitors_layouts = this._selected_layouts.get(ws);
-                    if (!monitors_layouts) continue;
-
-                    this._selected_layouts.delete(ws);
-                    newMap.set(ws, monitors_layouts);
-                    to_be_saved.push(monitors_layouts);
-                }
-                Settings.save_selected_layouts(to_be_saved);
-
-                this._selected_layouts.clear();
-                this._selected_layouts = newMap;
-                debug('deleted workspace');
-            },
-        );
-
-        this._signals.connect(
-            global.workspaceManager,
-            'workspaces-reordered',
-            () => {
-                this._save_selected_layouts();
-                debug('reordered workspaces');
-            },
+        Settings.save_screen_layouts(
+            Object.fromEntries(
+                this._screens
+                    .slice(0, firstWorkspace.length)
+                    .map(({ key, index }) => [key, firstWorkspace[index]]),
+            ),
         );
     }
 
-    public validate_selected_layouts() {
-        const n_monitors = Main.layoutManager.monitors.length;
-        const old_selected_layouts = Settings.get_selected_layouts();
-        for (let i = 0; i < global.workspaceManager.get_n_workspaces(); i++) {
-            const ws = global.workspaceManager.get_workspace_by_index(i);
-            if (!ws) continue;
-
-            const monitors_layouts =
-                i < old_selected_layouts.length ? old_selected_layouts[i] : [];
-            while (monitors_layouts.length < n_monitors)
-                monitors_layouts.push(this._layouts[0].id);
-            while (monitors_layouts.length > n_monitors) monitors_layouts.pop();
-
-            monitors_layouts.forEach((_, ind) => {
-                if (
-                    this._layouts.findIndex(
-                        (lay) => lay.id === monitors_layouts[ind],
-                    ) === -1
-                )
-                    monitors_layouts[ind] = monitors_layouts[0];
-            });
-
-            this._selected_layouts.set(ws, monitors_layouts);
-        }
-
-        this._save_selected_layouts();
-    }
-
-    private _save_selected_layouts() {
-        const to_be_saved: string[][] = [];
-        const n_workspaces = global.workspaceManager.get_n_workspaces();
-        for (let i = 0; i < n_workspaces; i++) {
-            const ws = global.workspaceManager.get_workspace_by_index(i);
-            if (!ws) continue;
-            const monitors_layouts = this._selected_layouts.get(ws);
-            if (!monitors_layouts) continue;
-            to_be_saved.push(monitors_layouts);
-        }
-
-        Settings.save_selected_layouts(to_be_saved);
+    get screens(): Screen[] {
+        return this._screens;
     }
 
     get layouts(): Layout[] {
@@ -260,16 +138,7 @@ export default class GlobalState extends GObject.Object {
         // easy way to trigger a save and emit layouts-changed signal
         this.layouts = this._layouts;
 
-        this._selected_layouts.forEach((monitors_selected) => {
-            if (
-                layoutToDelete.id ===
-                monitors_selected[Main.layoutManager.primaryIndex]
-            ) {
-                monitors_selected[Main.layoutManager.primaryIndex] =
-                    this._layouts[0].id;
-                this._save_selected_layouts();
-            }
-        });
+        forgetDeletedLayouts(this._layouts);
     }
 
     public editLayout(newLay: Layout) {
@@ -297,26 +166,12 @@ export default class GlobalState extends GObject.Object {
         this.emit(GlobalState.SIGNAL_LAYOUTS_CHANGED);
     }
 
-    public getSelectedLayoutOfMonitor(
-        monitorIndex: number,
-        workspaceIndex: number,
-    ): Layout {
-        const selectedLayouts = Settings.get_selected_layouts();
-        if (workspaceIndex < 0 || workspaceIndex >= selectedLayouts.length)
-            workspaceIndex = 0;
+    public getAllowedLayoutsOfMonitor(monitorIndex: number): Layout[] {
+        return getAllowedLayouts(this._screens[monitorIndex]?.key, this._layouts);
+    }
 
-        const monitors_selected =
-            workspaceIndex < selectedLayouts.length
-                ? selectedLayouts[workspaceIndex]
-                : GlobalState.get().layouts[0].id;
-        if (monitorIndex < 0 || monitorIndex >= monitors_selected.length)
-            monitorIndex = 0;
-
-        return (
-            this._layouts.find(
-                (lay) => lay.id === monitors_selected[monitorIndex],
-            ) || this._layouts[0]
-        );
+    public getSelectedLayoutOfMonitor(monitorIndex: number): Layout {
+        return getActiveLayout(this._screens[monitorIndex]?.key, this._layouts);
     }
 
     public get tilePreviewAnimationTime(): number {
@@ -331,38 +186,12 @@ export default class GlobalState extends GObject.Object {
         layoutToSelectId: string,
         monitorIndex: number,
     ) {
-        const selected = Settings.get_selected_layouts();
+        const screen = this._screens[monitorIndex];
+        if (!screen) return;
 
-        if (Settings.SYNC_LAYOUT_ACROSS_WORKSPACES) {
-            for (let i = 0; i < selected.length; i++) {
-                selected[i][monitorIndex] = layoutToSelectId;
-            }
-        } else {
-            selected[global.workspaceManager.get_active_workspace_index()][
-                monitorIndex
-            ] = layoutToSelectId;
-
-            const n_workspaces = global.workspaceManager.get_n_workspaces();
-            if (
-                global.workspaceManager.get_active_workspace_index() ===
-                n_workspaces - 2
-            ) {
-                const lastWs = global.workspaceManager.get_workspace_by_index(
-                    n_workspaces - 1,
-                );
-                if (!lastWs) return;
-
-                const tiledWindows = getWindows(lastWs).find(
-                    (win) =>
-                        (win as ExtendedWindow).assignedTile &&
-                        win.get_monitor() === monitorIndex,
-                );
-                if (!tiledWindows) {
-                    selected[lastWs.index()][monitorIndex] = layoutToSelectId;
-                }
-            }
-        }
-
-        Settings.save_selected_layouts(selected);
+        Settings.save_screen_layouts({
+            ...Settings.get_screen_layouts(),
+            [screen.key]: layoutToSelectId,
+        });
     }
 }

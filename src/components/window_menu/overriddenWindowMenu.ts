@@ -104,7 +104,9 @@ export default class OverriddenWindowMenu extends GObject.Object {
         const oldFunction = OverriddenWindowMenu._old_buildMenu?.bind(this);
         if (oldFunction) oldFunction(window);
 
-        const layouts = GlobalState.get().layouts;
+        const layouts = GlobalState.get().getAllowedLayoutsOfMonitor(
+            window.get_monitor(),
+        );
         if (layouts.length === 0) return;
 
         const workArea = Main.layoutManager.getWorkAreaForMonitor(
@@ -122,7 +124,6 @@ export default class OverriddenWindowMenu extends GObject.Object {
 
         const tiles = GlobalState.get().getSelectedLayoutOfMonitor(
             window.get_monitor(),
-            global.workspaceManager.get_active_workspace_index(),
         ).tiles;
         const vacantTiles = tiles.filter((t) => {
             const tileRect = TileUtils.apply_props(t, workArea);

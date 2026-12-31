@@ -125,7 +125,6 @@ export class TilingManager {
             const outerGaps = buildMargin(Settings.get_outer_gaps());
             const layout = GlobalState.get().getSelectedLayoutOfMonitor(
                 monitor.index,
-                ws.index(),
             );
             this._workspaceTilingLayout.set(
                 ws,
@@ -154,6 +153,7 @@ export class TilingManager {
         // build the snap assistant
         this._snapAssist = new SnapAssist(
             Main.uiGroup,
+            this._monitor.index,
             this._workArea,
             monitorScalingFactor,
         );
@@ -167,31 +167,15 @@ export class TilingManager {
      */
     public enable() {
         this._signals.connect(
-            Settings,
-            Settings.KEY_SETTING_SELECTED_LAYOUTS,
-            () => {
-                const ws = global.workspaceManager.get_active_workspace();
-                if (!ws) return;
-
-                const layout = GlobalState.get().getSelectedLayoutOfMonitor(
-                    this._monitor.index,
-                    ws.index(),
-                );
-                this._workspaceTilingLayout.get(ws)?.relayout({ layout });
-            },
-        );
-        this._signals.connect(
             GlobalState.get(),
             GlobalState.SIGNAL_LAYOUTS_CHANGED,
             () => {
-                const ws = global.workspaceManager.get_active_workspace();
-                if (!ws) return;
-
                 const layout = GlobalState.get().getSelectedLayoutOfMonitor(
                     this._monitor.index,
-                    ws.index(),
                 );
-                this._workspaceTilingLayout.get(ws)?.relayout({ layout });
+                this._workspaceTilingLayout.forEach((tilingLayout) =>
+                    tilingLayout.relayout({ layout }),
+                );
             },
         );
 
@@ -252,7 +236,6 @@ export class TilingManager {
                 const layout: Layout =
                     GlobalState.get().getSelectedLayoutOfMonitor(
                         this._monitor.index,
-                        ws.index(),
                     );
                 const innerGaps = buildMargin(Settings.get_inner_gaps());
                 const outerGaps = buildMargin(Settings.get_outer_gaps());
@@ -687,7 +670,7 @@ export class TilingManager {
         const tilingLayout = this._workspaceTilingLayout.get(currentWs);
         if (!tilingLayout) return GLib.SOURCE_REMOVE;
 
-        this._edgeTilingManager.workspaceIndex = currentWs.index();
+        this._edgeTilingManager.updateCurrentLayout();
 
         // if the window was moved into another monitor and it is still grabbed
         if (
@@ -988,13 +971,11 @@ export class TilingManager {
                     "quarters"
                 )
                 : GlobalState.get().getSelectedLayoutOfMonitor(
-                  this._monitor.index,
-                  window.get_workspace().index())
+                  this._monitor.index)
             ): (wasSnapAssistingLayout
               ? wasSnapAssistingLayout
               : GlobalState.get().getSelectedLayoutOfMonitor(
                     this._monitor.index,
-                    window.get_workspace().index(),
                 ));
         this._openWindowsSuggestions(
             window,
@@ -1406,7 +1387,6 @@ export class TilingManager {
             .map((w) => w as ExtendedWindow);
         const tiles = GlobalState.get().getSelectedLayoutOfMonitor(
             window.get_monitor(),
-            global.workspaceManager.get_active_workspace_index(),
         ).tiles;
         const workArea = Main.layoutManager.getWorkAreaForMonitor(
             window.get_monitor(),

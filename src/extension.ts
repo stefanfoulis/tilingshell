@@ -208,8 +208,7 @@ export default class TilingShellExtension extends Extension {
             const allMonitors = getMonitors();
             if (this._tilingManagers.length !== allMonitors.length) {
                 // a monitor was disconnected or a new one was connected
-                GlobalState.get().validate_selected_layouts();
-                // finally build a tiling manager for each monitor
+                // build a tiling manager for each monitor
                 this._createTilingManagers();
             } else {
                 // the number of monitors is the same, so update the workarea

@@ -2,7 +2,6 @@ import { registerGObjectClass } from '../../utils/gjs';
 import { GObject, St, Clutter, Mtk, Meta, Gio } from '../../gi/ext';
 import SnapAssistTile from './snapAssistTile';
 import SnapAssistLayout from './snapAssistLayout';
-import Layout from '../layout/Layout';
 import Tile from '../layout/Tile';
 import Settings from '../../settings/settings';
 import GlobalState from '../../utils/globalState';
@@ -54,6 +53,7 @@ class SnapAssistContent extends St.BoxLayout {
     })};
 
     private readonly _container: St.Widget;
+    private readonly _monitorIndex: number;
 
     private _showing: boolean;
     private _signals: SignalHandling;
@@ -65,7 +65,7 @@ class SnapAssistContent extends St.BoxLayout {
     private _snapAssistantThreshold: number;
     private _snapAssistantAnimationTime: number;
 
-    constructor(container: St.Widget) {
+    constructor(container: St.Widget, monitorIndex: number) {
         super({
             name: 'snap_assist_content',
             xAlign: Clutter.ActorAlign.CENTER,
@@ -74,6 +74,7 @@ class SnapAssistContent extends St.BoxLayout {
             styleClass: 'popup-menu-content snap-assistant',
         });
         this._container = container;
+        this._monitorIndex = monitorIndex;
         this._container.add_child(this);
 
         this._signals = new SignalHandling();
@@ -113,13 +114,11 @@ class SnapAssistContent extends St.BoxLayout {
             },
         );
 
-        this._setLayouts(GlobalState.get().layouts);
+        this._drawLayouts();
         this._signals.connect(
             GlobalState.get(),
             GlobalState.SIGNAL_LAYOUTS_CHANGED,
-            () => {
-                this._setLayouts(GlobalState.get().layouts);
-            },
+            () => this._drawLayouts(),
         );
 
         this.connect('destroy', () => this._signals.disconnect());
@@ -225,7 +224,18 @@ class SnapAssistContent extends St.BoxLayout {
         });
     }
 
-    private _setLayouts(layouts: Layout[]) {
+    private _drawLayouts() {
+        const layouts = GlobalState.get().getAllowedLayoutsOfMonitor(
+            this._monitorIndex,
+        );
+        // selecting another layout doesn't change which ones are offered
+        if (
+            layouts.length === this._snapAssistLayouts.length &&
+            layouts.every((l, i) => l === this._snapAssistLayouts[i].layout)
+        )
+            return;
+
+        this._hoveredInfo = undefined;
         this._snapAssistLayouts.forEach((lay) => lay.destroy());
         this.remove_all_children();
 
@@ -397,6 +407,7 @@ export default class SnapAssist extends St.Widget {
 
     constructor(
         parent: Clutter.Actor,
+        monitorIndex: number,
         workArea: Mtk.Rectangle,
         scalingFactor?: number,
     ) {
@@ -406,7 +417,7 @@ export default class SnapAssist extends St.Widget {
         this.set_clip(0, 0, workArea.width, workArea.height);
         if (scalingFactor) enableScalingFactorSupport(this, scalingFactor);
 
-        this._content = new SnapAssistContent(this);
+        this._content = new SnapAssistContent(this, monitorIndex);
     }
 
     public set workArea(newWorkArea: Mtk.Rectangle) {
